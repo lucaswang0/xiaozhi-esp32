@@ -675,8 +675,9 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
     lv_obj_set_width(msg_text, bubble_width);
     lv_label_set_long_mode(msg_text, LV_LABEL_LONG_WRAP);
 
-    // Set bubble width
-    lv_obj_set_width(msg_bubble, bubble_width);
+    // Set bubble width: size to content so the padding is included, otherwise the
+    // label (bubble_width wide) overflows the bubble's content box and gets clipped
+    lv_obj_set_width(msg_bubble, LV_SIZE_CONTENT);
     lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);
 
     // Set alignment and style based on message role

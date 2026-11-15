@@ -374,6 +374,20 @@ bool Esp32Music::Download(const std::string &song_name, const std::string &artis
     current_song_name_ = song_name;
     current_artist_name_ = artist_name;
 
+    // 切歌时先停掉上一首的歌词线程并清空歌词。
+    // 否则新歌没有 lyric_url 或歌词下载失败时，lyrics_ 里仍是上一首的内容，
+    // UpdateLyricDisplay 会用新歌的播放时间继续显示旧歌歌词（歌曲与歌词不配套）。
+    is_lyric_running_ = false;
+    if (lyric_thread_.joinable())
+    {
+        lyric_thread_.join();
+    }
+    current_lyric_index_ = -1;
+    {
+        std::lock_guard<std::mutex> lock(lyrics_mutex_);
+        lyrics_.clear();
+    }
+
     // 第一步：请求stream_pcm接口获取音频信息
     std::string base_url = "https://music.covid.ccwu.cc/";
     std::string full_url = base_url + "/stream_pcm?song=" + url_encode(song_name) + "&artist=" + url_encode(artist_name);
@@ -477,20 +491,10 @@ bool Esp32Music::Download(const std::string &song_name, const std::string &artis
                     {
                         ESP_LOGI(TAG, "Loading lyrics for: %s (lyrics display mode)", song_name.c_str());
 
-                        // 启动歌词下载和显示
-                        if (is_lyric_running_)
-                        {
-                            is_lyric_running_ = false;
-                            if (lyric_thread_.joinable())
-                            {
-                                lyric_thread_.join();
-                            }
-                        }
-
+                        // 上一首的歌词线程已在 Download 开头 join 并清空歌词，
+                        // 这里直接启动新线程即可（原来只在 is_lyric_running_ 为真时 join，
+                        // 下载失败退出的线程仍是 joinable，重复赋值会 std::terminate）
                         is_lyric_running_ = true;
-                        current_lyric_index_ = -1;
-                        lyrics_.clear();
-
                         lyric_thread_ = std::thread(&Esp32Music::LyricDisplayThread, this);
                     }
                     else
@@ -849,12 +853,15 @@ void Esp32Music::PlayAudioStream()
     total_frames_decoded_ = 0;
 
     auto codec = Board::GetInstance().GetAudioCodec();
-    if (!codec || !codec->output_enabled())
+    if (!codec)
     {
-        ESP_LOGE(TAG, "Audio codec not available or not enabled");
+        ESP_LOGE(TAG, "Audio codec not available");
         is_playing_ = false;
         return;
     }
+    // 不再要求 output_enabled()：省电定时器可能已关闭输出，
+    // Application::AddAudioData 会在送 PCM 时重新 EnableOutput(true)。
+    // 若在此直接返回，整首歌会被静默跳过，连播时会一首接一首"放完"却没有声音。
 
     if (!mp3_decoder_initialized_)
     {

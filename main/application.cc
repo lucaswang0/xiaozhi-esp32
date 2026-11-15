@@ -1461,7 +1461,11 @@ void Application::PlaySound(const std::string_view& sound) { audio_service_.Play
 
 void Application::AddAudioData(AudioStreamPacket&& packet) {
     auto codec = Board::GetInstance().GetAudioCodec();
-    if (GetDeviceState() == kDeviceStateIdle && codec->output_enabled()) {
+    // 不能在这里要求 output_enabled()：音频省电定时器会在无输出一段时间后关闭
+    // codec 输出（AudioService::CheckAndUpdateAudioPowerState），若以此为前提，
+    // 音乐 PCM 会被静默丢弃，而解码和歌词照常推进，表现为"有歌词没声音"。
+    // 输出在下方按需重新打开。
+    if (GetDeviceState() == kDeviceStateIdle) {
         // packet.payload包含的是原始PCM数据（int16_t）
         if (packet.payload.size() >= 2) {
             size_t num_samples = packet.payload.size() / sizeof(int16_t);

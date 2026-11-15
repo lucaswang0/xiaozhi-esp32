@@ -126,13 +126,19 @@ bool AudioCodec::SetOutputSampleRate(int sample_rate) {
 
     esp_err_t ret = i2s_channel_reconfig_std_clock(tx_handle_, &clk_cfg);
 
-    // Re-enable the channel (regardless of its previous state, it needs to be
-    // enabled now to play audio)
-    esp_err_t enable_ret = i2s_channel_enable(tx_handle_);
-    if (enable_ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to enable I2S TX channel: %s", esp_err_to_name(enable_ret));
-    } else {
-        ESP_LOGI(TAG, "Enabled I2S TX channel");
+    // Re-enable the channel only if it was enabled before reconfiguration.
+    // Enabling it unconditionally would leave the hardware enabled while
+    // output_enabled_ stays false; a later EnableOutput(true) then calls
+    // i2s_channel_enable() on an already-enabled channel and aborts with
+    // ESP_ERR_INVALID_STATE (observed when starting music after the audio
+    // power-save timer had disabled output).
+    if (output_enabled_) {
+        esp_err_t enable_ret = i2s_channel_enable(tx_handle_);
+        if (enable_ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to enable I2S TX channel: %s", esp_err_to_name(enable_ret));
+        } else {
+            ESP_LOGI(TAG, "Enabled I2S TX channel");
+        }
     }
 
     if (ret == ESP_OK) {
