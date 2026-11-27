@@ -813,6 +813,23 @@ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
     auto img_dsc = image->image_dsc();
     lv_coord_t img_width = img_dsc->header.w;
     lv_coord_t img_height = img_dsc->header.h;
+
+    // GIF path: use gifdec for animation; controller lifetime tied to LVGL widget
+    LvglGif* gif_ctrl = nullptr;
+    if (image->IsGif()) {
+        gif_ctrl = new LvglGif(img_dsc);
+        if (gif_ctrl->IsLoaded()) {
+            gif_ctrl->SetFrameCallback([preview_image, gif_ctrl]() {
+                lv_image_set_src(preview_image, gif_ctrl->image_dsc());
+            });
+            img_width = gif_ctrl->width();
+            img_height = gif_ctrl->height();
+        } else {
+            delete gif_ctrl;
+            gif_ctrl = nullptr;
+        }
+    }
+
     if (img_width == 0 || img_height == 0) {
         img_width = max_width;
         img_height = max_height;
@@ -828,22 +845,29 @@ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
     if (zoom > 256)
         zoom = 256;
 
-    // Set image properties
-    lv_image_set_src(preview_image, img_dsc);
+    // Set image properties (GIF uses controller's descriptor + Start)
+    if (gif_ctrl != nullptr) {
+        lv_image_set_src(preview_image, gif_ctrl->image_dsc());
+        gif_ctrl->Start();
+    } else {
+        lv_image_set_src(preview_image, img_dsc);
+    }
     lv_image_set_scale(preview_image, zoom);
 
-    // Add event handler to clean up LvglImage when image is deleted
-    // We need to transfer ownership of the unique_ptr to the event callback
-    LvglImage* raw_image = image.release();  // Release ownership of smart pointer
+    // Bundle image + optional gif controller; clean up both when widget is deleted
+    struct Cleanup { LvglImage* img; LvglGif* gif; };
+    LvglImage* raw_image = image.release();
+    auto* cleanup = new Cleanup{raw_image, gif_ctrl};
     lv_obj_add_event_cb(
         preview_image,
         [](lv_event_t* e) {
-            LvglImage* img = (LvglImage*)lv_event_get_user_data(e);
-            if (img != nullptr) {
-                delete img;  // Properly release memory by deleting LvglImage object
-            }
+            auto* p = (Cleanup*)lv_event_get_user_data(e);
+            if (p == nullptr) return;
+            delete p->gif;   // LvglGif destructor stops animation timer
+            delete p->img;   // LvglImage destructor frees compressed data
+            delete p;
         },
-        LV_EVENT_DELETE, (void*)raw_image);
+        LV_EVENT_DELETE, (void*)cleanup);
 
     // Calculate actual scaled image dimensions
     lv_coord_t scaled_width = (img_width * zoom) / 256;
@@ -1121,6 +1145,11 @@ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
         return;
     }
 
+    // Always clean up any running preview GIF controller first
+    if (preview_gif_controller_) {
+        preview_gif_controller_.reset();
+    }
+
     if (image == nullptr) {
         esp_timer_stop(preview_timer_);
         lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
@@ -1133,12 +1162,6 @@ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
     }
 
     preview_image_cached_ = std::move(image);
-    auto img_dsc = preview_image_cached_->image_dsc();
-    lv_image_set_src(preview_image_, img_dsc);
-    if (img_dsc->header.w > 0 && img_dsc->header.h > 0) {
-        // zoom factor 0.5
-        lv_image_set_scale(preview_image_, 128 * width_ / img_dsc->header.w);
-    }
 
     // Hide emoji_box_
     if (gif_controller_) {
@@ -1146,6 +1169,32 @@ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
     }
     lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
+
+    if (preview_image_cached_->IsGif()) {
+        preview_gif_controller_ =
+            std::make_unique<LvglGif>(preview_image_cached_->image_dsc());
+        if (preview_gif_controller_->IsLoaded()) {
+            preview_gif_controller_->SetFrameCallback([this]() {
+                lv_image_set_src(preview_image_, preview_gif_controller_->image_dsc());
+            });
+            auto w = preview_gif_controller_->width();
+            if (w > 0) {
+                lv_image_set_scale(preview_image_, 128 * width_ / w);
+            }
+            lv_image_set_src(preview_image_, preview_gif_controller_->image_dsc());
+            preview_gif_controller_->Start();
+        } else {
+            ESP_LOGE(TAG, "Failed to load preview GIF");
+        }
+    } else {
+        auto img_dsc = preview_image_cached_->image_dsc();
+        lv_image_set_src(preview_image_, img_dsc);
+        if (img_dsc->header.w > 0 && img_dsc->header.h > 0) {
+            // zoom factor 0.5
+            lv_image_set_scale(preview_image_, 128 * width_ / img_dsc->header.w);
+        }
+    }
+
     esp_timer_stop(preview_timer_);
     ESP_ERROR_CHECK(esp_timer_start_once(preview_timer_, PREVIEW_IMAGE_DURATION_MS * 1000));
 }

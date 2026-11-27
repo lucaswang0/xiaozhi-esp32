@@ -36,6 +36,7 @@ public:
     LvglAllocatedImage(void* data, size_t size, int width, int height, int stride,
                        int color_format);
     virtual ~LvglAllocatedImage();
+    virtual bool IsGif() const override;
     virtual const lv_img_dsc_t* image_dsc() const override { return &image_dsc_; }
     bool IsValid() const { return valid_; }
 
