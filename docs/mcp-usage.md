@@ -105,6 +105,8 @@ A tool registered this way will not appear in a regular `tools/list` response. T
 | `self.audio_speaker.set_volume` | Set speaker volume (`volume`: 0-100). |
 | `self.screen.set_brightness` | Set screen brightness when a backlight is available (`brightness`: 0-100). |
 | `self.screen.set_theme` | Switch UI theme (`theme`: `"light"` or `"dark"`), when LVGL is enabled. |
+| `self.screen.get_info` | Return the current screen width, height, and whether it is monochrome (LVGL boards only). |
+| `self.screen.preview_image` | Download an image (PNG / JPEG / GIF) from `url` and show it on the screen. Use when the user asks to display any visual content. |
 | `self.camera.take_photo` | Take a picture with the on-board camera (when the board has one) and answer the given `question` about it. |
 
 Board-specific tools are appended after these by each board's `InitializeTools()`.
@@ -118,9 +120,7 @@ These tools are hidden by default. The backend must pass `withUserTools=true` to
 | `self.get_system_info` | Return a JSON blob describing the system. |
 | `self.reboot` | Reboot the device after a short delay. |
 | `self.upgrade_firmware` | Download firmware from `url` and install it, then reboot. |
-| `self.screen.get_info` | Return the current screen width, height, and whether it is monochrome (LVGL boards only). |
 | `self.screen.snapshot` | Snapshot the screen as JPEG and upload it to `url` (LVGL boards, when `CONFIG_LV_USE_SNAPSHOT=y`). |
-| `self.screen.preview_image` | Download and display an image from `url` on the screen. |
 | `self.assets.set_download_url` | Set the download URL for the assets partition. |
 
 ## JSON-RPC Examples

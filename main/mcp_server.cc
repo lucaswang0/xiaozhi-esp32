@@ -75,20 +75,87 @@ void McpServer::AddCommonTools() {
 
 #ifdef HAVE_LVGL
     auto display = board.GetDisplay();
-    if (display && display->GetTheme() != nullptr) {
-        AddTool("self.screen.set_theme",
-                "Set the theme of the screen. The theme can be `light` or `dark`.",
-                PropertyList({Property("theme", kPropertyTypeString)}),
-                [display](const PropertyList& properties) -> ReturnValue {
-                    auto theme_name = properties["theme"].value<std::string>();
-                    auto& theme_manager = LvglThemeManager::GetInstance();
-                    auto theme = theme_manager.GetTheme(theme_name);
-                    if (theme != nullptr) {
-                        display->SetTheme(theme);
-                        return true;
-                    }
-                    return false;
+    if (display) {
+        if (display->GetTheme() != nullptr) {
+            AddTool("self.screen.set_theme",
+                    "Set the theme of the screen. The theme can be `light` or `dark`.",
+                    PropertyList({Property("theme", kPropertyTypeString)}),
+                    [display](const PropertyList& properties) -> ReturnValue {
+                        auto theme_name = properties["theme"].value<std::string>();
+                        auto& theme_manager = LvglThemeManager::GetInstance();
+                        auto theme = theme_manager.GetTheme(theme_name);
+                        if (theme != nullptr) {
+                            display->SetTheme(theme);
+                            return true;
+                        }
+                        return false;
+                    });
+        }
+
+        AddTool("self.screen.get_info",
+                "Information about the screen, including width, height, etc.",
+                PropertyList(), [display](const PropertyList& properties) -> ReturnValue {
+                    cJSON* json = cJSON_CreateObject();
+                    cJSON_AddNumberToObject(json, "width", display->width());
+                    cJSON_AddNumberToObject(json, "height", display->height());
+                    cJSON_AddBoolToObject(json, "monochrome", display->IsMonochrome());
+                    return json;
                 });
+
+        if (display->SupportsGuiOperations()) {
+            AddTool(
+                "self.screen.preview_image",
+                "Download an image (PNG, JPEG or GIF) from a URL and show it on the screen. "
+                "Use this whenever the user asks to display or show a picture, an image, a "
+                "photo, a meme, or any other visual content.",
+                PropertyList({Property("url", kPropertyTypeString,
+                                       "The direct URL of the image to download and display")}),
+                [display](const PropertyList& properties) -> ToolResult {
+                    auto url = properties["url"].value<std::string>();
+                    auto http = Board::GetInstance().GetNetwork()->CreateHttp(3);
+
+                    if (auto opened = http->Open("GET", url); !opened) {
+                        return std::unexpected("Failed to open URL: " + url + " (" +
+                                               opened.error().ToString() + ")");
+                    }
+                    auto status_code = http->GetStatusCode();
+                    if (!status_code) {
+                        return std::unexpected(status_code.error().ToString());
+                    }
+                    if (*status_code != 200) {
+                        return std::unexpected("Unexpected status code: " +
+                                               std::to_string(*status_code));
+                    }
+
+                    size_t content_length = http->GetBodyLength();
+                    using BufferPtr = std::unique_ptr<char, decltype(&heap_caps_free)>;
+                    BufferPtr data(
+                        static_cast<char*>(heap_caps_malloc(content_length, MALLOC_CAP_8BIT)),
+                        heap_caps_free);
+                    if (data == nullptr) {
+                        return std::unexpected("Failed to allocate memory for image: " + url);
+                    }
+                    size_t total_read = 0;
+                    while (total_read < content_length) {
+                        auto ret = http->Read(data.get() + total_read, content_length - total_read);
+                        if (!ret) {
+                            return std::unexpected("Failed to download image: " + url);
+                        }
+                        if (*ret == 0) {
+                            break;
+                        }
+                        total_read += *ret;
+                    }
+                    http->Close();
+
+                    auto image = std::make_unique<LvglAllocatedImage>(data.release(), total_read);
+                    if (!image->IsValid()) {
+                        return std::unexpected("Downloaded image is invalid: " + url);
+                    }
+                    display->SetPreviewImage(std::move(image));
+                    return true;
+                });
+        }
     }
 
     auto camera = board.GetCamera();
@@ -294,16 +361,6 @@ void McpServer::AddUserOnlyTools() {
 #ifdef HAVE_LVGL
     auto display = Board::GetInstance().GetDisplay();
     if (display != nullptr && display->SupportsGuiOperations()) {
-        AddUserOnlyTool("self.screen.get_info",
-                        "Information about the screen, including width, height, etc.",
-                        PropertyList(), [display](const PropertyList& properties) -> ReturnValue {
-                            cJSON* json = cJSON_CreateObject();
-                            cJSON_AddNumberToObject(json, "width", display->width());
-                            cJSON_AddNumberToObject(json, "height", display->height());
-                            cJSON_AddBoolToObject(json, "monochrome", display->IsMonochrome());
-                            return json;
-                        });
-
 #if CONFIG_LV_USE_SNAPSHOT
         AddUserOnlyTool(
             "self.screen.snapshot", "Snapshot the screen and upload it to a specific URL",
@@ -386,55 +443,6 @@ void McpServer::AddUserOnlyTools() {
                 std::string result = http->ReadAll();
                 http->Close();
                 ESP_LOGI(TAG, "Snapshot screen result: %s", result.c_str());
-                return true;
-            });
-
-        AddUserOnlyTool(
-            "self.screen.preview_image", "Preview an image on the screen",
-            PropertyList({Property("url", kPropertyTypeString)}),
-            [display](const PropertyList& properties) -> ToolResult {
-                auto url = properties["url"].value<std::string>();
-                auto http = Board::GetInstance().GetNetwork()->CreateHttp(3);
-
-                if (auto opened = http->Open("GET", url); !opened) {
-                    return std::unexpected("Failed to open URL: " + url + " (" +
-                                           opened.error().ToString() + ")");
-                }
-                auto status_code = http->GetStatusCode();
-                if (!status_code) {
-                    return std::unexpected(status_code.error().ToString());
-                }
-                if (*status_code != 200) {
-                    return std::unexpected("Unexpected status code: " +
-                                           std::to_string(*status_code));
-                }
-
-                size_t content_length = http->GetBodyLength();
-                using BufferPtr = std::unique_ptr<char, decltype(&heap_caps_free)>;
-                BufferPtr data(
-                    static_cast<char*>(heap_caps_malloc(content_length, MALLOC_CAP_8BIT)),
-                    heap_caps_free);
-                if (data == nullptr) {
-                    return std::unexpected("Failed to allocate memory for image: " + url);
-                }
-                size_t total_read = 0;
-                while (total_read < content_length) {
-                    auto ret = http->Read(data.get() + total_read, content_length - total_read);
-                    if (!ret) {
-                        return std::unexpected("Failed to download image: " + url);
-                    }
-                    if (*ret == 0) {
-                        break;
-                    }
-                    total_read += *ret;
-                }
-                http->Close();
-
-                auto image = std::make_unique<LvglAllocatedImage>(data.release(), total_read);
-                if (!image->IsValid()) {
-                    return std::unexpected("Downloaded image is invalid: " + url);
-                }
-                display->SetPreviewImage(std::move(image));
                 return true;
             });
 #endif  // CONFIG_LV_USE_SNAPSHOT
